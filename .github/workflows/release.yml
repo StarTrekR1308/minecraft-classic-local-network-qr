@@ -1,0 +1,107 @@
+name: Build standalone releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            package: windows
+            artifact: windows
+          - os: macos-latest
+            package: macos
+            artifact: macos-apple-silicon
+            label: AppleSilicon
+          - os: macos-15-intel
+            package: macos
+            artifact: macos-intel
+            label: Intel
+          - os: ubuntu-latest
+            package: linux
+            artifact: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python on Windows and macOS
+        if: runner.os != 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Python on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-venv python3-pip python3-tk
+          python3 -m venv .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install build requirements
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Build standalone app
+        run: python build.py
+
+      - name: Smoke test on Linux
+        if: matrix.package == 'linux'
+        run: |
+          sudo apt-get install -y xvfb
+          xvfb-run -a dist/McClassic-Local-Network-QR --smoke-test
+
+      - name: Package Windows
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item dist/McClassic-Local-Network-QR.exe package/McClassic-Local-Network-QR-Windows.exe
+
+      - name: Package macOS
+        if: matrix.package == 'macos'
+        shell: bash
+        run: |
+          mkdir -p package
+          if [ -d dist/McClassic-Local-Network-QR.app ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/McClassic-Local-Network-QR.app "package/McClassic-Local-Network-QR-macOS-${{ matrix.label }}.zip"
+          else
+            cd dist
+            zip -r "../package/McClassic-Local-Network-QR-macOS-${{ matrix.label }}.zip" McClassic-Local-Network-QR
+          fi
+
+      - name: Package Linux
+        if: matrix.package == 'linux'
+        shell: bash
+        run: |
+          mkdir -p package
+          tar -czf package/McClassic-Local-Network-QR-Linux.tar.gz -C dist McClassic-Local-Network-QR
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: McClassic-Local-Network-QR-${{ matrix.artifact }}
+          path: package/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/**/*
+          generate_release_notes: true
